@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Accès privé</title>
+<style>
+  body{font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#f6f3ec;color:#2b2620}
+  form{background:#fff;padding:2rem;border-radius:12px;box-shadow:0 4px 24px rgba(0,0,0,.12);width:min(92vw,360px);text-align:center}
+  h1{font-size:1.25rem;margin:0 0 .5rem} p{color:#6b6257;font-size:.9rem}
+  input{width:100%;box-sizing:border-box;padding:.7rem;border:1px solid #ccc;border-radius:8px;font-size:1rem;margin:.8rem 0}
+  button{width:100%;padding:.7rem;border:0;border-radius:8px;background:#7a5c2e;color:#fff;font-size:1rem;cursor:pointer}
+  button:disabled{opacity:.6} #err{color:#b00020;min-height:1.2em;font-size:.9rem}
+</style>
+</head>
+<body>
+<form id="f">
+  <h1>Accès privé</h1>
+  <p>Ce site est protégé par mot de passe.</p>
+  <input id="pw" type="password" autocomplete="current-password" placeholder="Mot de passe" autofocus>
+  <div id="err" role="alert"></div>
+  <button id="btn" type="submit">Ouvrir</button>
+</form>
+<script>
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function decrypt(key, buf) {
+  const iv = buf.slice(0, 12), ct = buf.slice(12);
+  return crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+}
+document.getElementById('f').addEventListener('submit', async e => {
+  e.preventDefault();
+  const btn = document.getElementById('btn'), err = document.getElementById('err');
+  btn.disabled = true; err.textContent = '';
+  try {
+    const meta = await (await fetch('meta.json', { cache: 'no-store' })).json();
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(document.getElementById('pw').value), 'PBKDF2', false, ['deriveKey']);
+    const kek = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: b64(meta.salt), iterations: meta.iter, hash: 'SHA-256' },
+      base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    // Mauvais mot de passe => AES-GCM rejette ici.
+    const masterRaw = await decrypt(kek, b64(meta.wrapped));
+    const master = await crypto.subtle.importKey('raw', masterRaw, 'AES-GCM', false, ['decrypt']);
+    const manifestTxt = await (await fetch('manifest.txt', { cache: 'no-store' })).text();
+    const manifest = JSON.parse(new TextDecoder().decode(await decrypt(master, b64(manifestTxt.replace(/\s/g,'')))));
+    const reg = await navigator.serviceWorker.register('sw.js');
+    await navigator.serviceWorker.ready;
+    const sw = reg.active || reg.installing || reg.waiting;
+    // La cle (non extractible) et le manifeste restent en memoire du service worker.
+    sw.postMessage({ type: 'unlock', key: master, manifest });
+    // Laisser le SW prendre le controle puis ouvrir l'arbre (chemin virtuel servi dechiffre).
+    await new Promise(r => setTimeout(r, 300));
+    location.href = 'app/index.html';
+  } catch (_) {
+    err.textContent = 'Mot de passe incorrect.';
+    btn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
