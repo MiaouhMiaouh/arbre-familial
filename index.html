@@ -43,13 +43,35 @@ document.getElementById('f').addEventListener('submit', async e => {
     const master = await crypto.subtle.importKey('raw', masterRaw, 'AES-GCM', false, ['decrypt']);
     const manifestTxt = await (await fetch('manifest.txt', { cache: 'no-store' })).text();
     const manifest = JSON.parse(new TextDecoder().decode(await decrypt(master, b64(manifestTxt.replace(/\s/g,'')))));
+    // Persister cle (non extractible) + manifeste dans IndexedDB :
+    // survit aux redemarrages du service worker.
+    await new Promise((resolve, reject) => {
+      const open = indexedDB.open('arbre-prive', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('kv');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const tx = open.result.transaction('kv', 'readwrite');
+        tx.objectStore('kv').put({ key: master, manifest }, 'unlock');
+        tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+      };
+    });
     const reg = await navigator.serviceWorker.register('sw.js');
     await navigator.serviceWorker.ready;
-    const sw = reg.active || reg.installing || reg.waiting;
-    // La cle (non extractible) et le manifeste restent en memoire du service worker.
-    sw.postMessage({ type: 'unlock', key: master, manifest });
-    // Laisser le SW prendre le controle puis ouvrir l'arbre (chemin virtuel servi dechiffre).
-    await new Promise(r => setTimeout(r, 300));
+    // Attendre que le SW controle effectivement cette page.
+    if (!navigator.serviceWorker.controller) {
+      await new Promise(resolve => {
+        const t = setTimeout(resolve, 5000);
+        navigator.serviceWorker.addEventListener('controllerchange', () => { clearTimeout(t); resolve(); }, { once: true });
+      });
+    }
+    // Accuse de reception du SW avant de naviguer.
+    const sw = navigator.serviceWorker.controller || reg.active;
+    if (sw) await new Promise(resolve => {
+      const ch = new MessageChannel();
+      const t = setTimeout(resolve, 5000);
+      ch.port1.onmessage = () => { clearTimeout(t); resolve(); };
+      sw.postMessage({ type: 'unlock', key: master, manifest }, [ch.port2]);
+    });
     location.href = 'app/index.html';
   } catch (_) {
     err.textContent = 'Mot de passe incorrect.';
