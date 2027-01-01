@@ -12,15 +12,21 @@
   input{width:100%;box-sizing:border-box;padding:.7rem;border:1px solid #ccc;border-radius:8px;font-size:1rem;margin:.8rem 0}
   button{width:100%;padding:.7rem;border:0;border-radius:8px;background:#7a5c2e;color:#fff;font-size:1rem;cursor:pointer}
   button:disabled{opacity:.6} #err{color:#b00020;min-height:1.2em;font-size:.9rem}
+  #version{color:#8a7f6f;font-size:.8rem;margin:.2rem 0 0}
+  #btn-reset{background:#fff;color:#7a5c2e;border:1px solid #c9b896;margin-top:.7rem;font-size:.9rem}
+  .aide{font-size:.82rem;margin:.7rem 0 0}
 </style>
 </head>
 <body>
 <form id="f">
   <h1>Accès privé</h1>
   <p>Ce site est protégé par mot de passe.</p>
+  <p id="version">Version v29 &middot; 1er janvier 2027</p>
   <input id="pw" type="password" autocomplete="current-password" placeholder="Mot de passe" autofocus>
   <div id="err" role="alert"></div>
   <button id="btn" type="submit">Ouvrir</button>
+  <p class="aide">Si l'&eacute;cran reste bloqu&eacute; sans message d'erreur, r&eacute;initialisez les donn&eacute;es de ce site, puis r&eacute;essayez.</p>
+  <button id="btn-reset" type="button">R&eacute;initialiser les donn&eacute;es de ce site</button>
 </form>
 <script>
 const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
@@ -46,8 +52,8 @@ document.getElementById('f').addEventListener('submit', async e => {
     // Persister cle (non extractible) + manifeste dans IndexedDB :
     // survit aux redemarrages du service worker.
     await new Promise((resolve, reject) => {
-      const open = indexedDB.open('arbre-prive', 1);
-      open.onupgradeneeded = () => open.result.createObjectStore('kv');
+      const open = indexedDB.open('arbre-prive', 2);
+      open.onupgradeneeded = () => { if (!open.result.objectStoreNames.contains('kv')) open.result.createObjectStore('kv'); };
       open.onerror = () => reject(open.error);
       open.onsuccess = () => {
         const tx = open.result.transaction('kv', 'readwrite');
@@ -77,6 +83,39 @@ document.getElementById('f').addEventListener('submit', async e => {
     err.textContent = 'Mot de passe incorrect.';
     btn.disabled = false;
   }
+});
+
+// Reinitialisation limitee a ce site : service worker de ce dossier,
+// base IndexedDB 'arbre-prive', caches et cles de stockage 'arbre*'.
+document.getElementById('btn-reset').addEventListener('click', async () => {
+  const btn = document.getElementById('btn'), reset = document.getElementById('btn-reset'), err = document.getElementById('err');
+  btn.disabled = true; reset.disabled = true; reset.textContent = 'R\u00e9initialisation\u2026'; err.textContent = '';
+  const delai = (p, ms) => Promise.race([Promise.resolve(p).catch(() => {}), new Promise(r => setTimeout(r, ms))]);
+  try {
+    const dir = new URL('.', location.href).pathname;
+    if (navigator.serviceWorker) {
+      const ctrl = navigator.serviceWorker.controller;
+      if (ctrl) { try { ctrl.postMessage({ type: 'reset' }); } catch (_) {} }
+      const regs = await delai(navigator.serviceWorker.getRegistrations(), 3000) || [];
+      for (const reg of regs) {
+        try { if (new URL(reg.scope).pathname.startsWith(dir)) await delai(reg.unregister(), 3000); } catch (_) {}
+      }
+    }
+    if (window.caches) {
+      const noms = await delai(caches.keys(), 3000) || [];
+      for (const nom of noms) if (/arbre/i.test(nom)) await delai(caches.delete(nom), 3000);
+    }
+    await delai(new Promise(resolve => {
+      const req = indexedDB.deleteDatabase('arbre-prive');
+      req.onsuccess = req.onerror = req.onblocked = () => resolve();
+    }), 4000);
+    for (const store of [localStorage, sessionStorage]) {
+      try {
+        for (const k of Object.keys(store)) if (/^arbre/i.test(k)) store.removeItem(k);
+      } catch (_) {}
+    }
+  } catch (_) {}
+  location.replace(location.pathname + '?reinit=' + Date.now());
 });
 </script>
 </body>
